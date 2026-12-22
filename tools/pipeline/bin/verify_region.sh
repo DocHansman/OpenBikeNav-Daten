@@ -94,7 +94,11 @@ mk vfy_neutral "1.0"
 # ACHTUNG: beide Varianten pruefen erst die Existenz des Tags. Ohne diese
 # Pruefung liefert v:opencurv:curve NaN und das ganze Netz gilt als
 # unbefahrbar -- siehe 1.Doku/RD5_Pipeline.md, 5.4(b).
-mk vfy_seek  "switch not opencurv:curve=  max 0.2 sub 1.0 multiply 0.053 v:opencurv:curve  1.0"
+# BRouter verwirft Wege, deren Kosten plus Luftlinie ueber dem Kostenlimit
+# liegen, und setzt dabei Kosten von mindestens 1 je Meter voraus. Darunter
+# bricht es mit "error re-tracking track" ab. Der Faktor 5 haelt das Profil
+# ueber 1 und aendert die Reihenfolge der Wege nicht.
+mk vfy_seek  "multiply 5.0 switch not opencurv:curve=  max 0.2 sub 1.0 multiply 0.053 v:opencurv:curve  1.0"
 mk vfy_avoid "switch not opencurv:curve=  add 1.0 multiply 0.10 v:opencurv:curve  1.0"
 
 javac -nowarn -cp "$JAR" -d "$WORK/classes" "$REPO/tools/pipeline/bin/RouteCheck.java" \

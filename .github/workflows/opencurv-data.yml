@@ -41,6 +41,12 @@ on:
         required: false
         default: true
         type: boolean
+      routing_aus_lauf:
+        description: >-
+          Nummer eines Laufs, dessen Routing-Abnahme gescheitert ist. Dessen
+          Kacheln werden erneut abgenommen statt neu gebaut (3 Tage lang moeglich).
+        required: false
+        default: ""
       regionen_aus_lauf:
         description: 'Lauf-ID, deren fertige Regionen wiederverwendet werden (leer = neu bauen)'
         required: false
@@ -418,6 +424,7 @@ jobs:
           path: brouter-mc
 
       - uses: actions/download-artifact@v4
+        if: ${{ github.event.inputs.routing_aus_lauf == '' }}
         with:
           pattern: roads-*
           merge-multiple: true
@@ -426,6 +433,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@v4
+        if: ${{ github.event.inputs.routing_aus_lauf == '' }}
         with:
           pattern: hoehen-*
           merge-multiple: true
@@ -434,6 +442,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Strassen aller Regionen zusammenfuehren
+        if: ${{ github.event.inputs.routing_aus_lauf == '' }}
         run: |
           ls -lh roads
           tools/pipeline/bin/merge_roads.sh merged/roads.osm.pbf roads/*.osm.pbf
@@ -441,6 +450,7 @@ jobs:
           df -h /
 
       - name: Routing-Kacheln bauen
+        if: ${{ github.event.inputs.routing_aus_lauf == '' }}
         env:
           OPENCURV_BROUTER_JAR: ${{ github.workspace }}/brouter-mc/brouter-all.jar
           OPENCURV_UPSTREAM_PROFILES: ${{ github.workspace }}/brouter-mc/profiles2
@@ -449,6 +459,14 @@ jobs:
           export OPENCURV_STEP_SUMMARY="$GITHUB_STEP_SUMMARY"
           tools/pipeline/bin/build_rd5.sh merged/roads.osm.pbf dem out/routing work/rd5
           df -h /
+
+      - uses: actions/download-artifact@v4
+        if: ${{ github.event.inputs.routing_aus_lauf != '' }}
+        with:
+          name: ungeprueft-routing
+          path: out/routing
+          run-id: ${{ github.event.inputs.routing_aus_lauf }}
+          github-token: ${{ github.token }}
 
       # Faehrlinien stehen vollstaendig in den Daten und reichen bis Finnland und
       # England. Die Kacheln dort enthalten nur Wasserwege und kein Strassennetz.

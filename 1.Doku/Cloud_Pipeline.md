@@ -1164,5 +1164,28 @@ die Region ab.
 NRW und Bayern brauchen nach §11.4 rund 10 GB, der volle Lauf gehoert deshalb in
 das oeffentliche Datenrepo.
 
-**Noch nicht gemessen:** ein Lauf mit allen 28 Regionen auf GitHub Actions, also
-Laufzeit, Speicher und Plattenplatz des gemeinsamen Baus.
+**Gemessen am vollen Lauf** (22.12.2026, alle 28 Regionen, oeffentliches Repo):
+
+| Schritt | Wert |
+| --- | --- |
+| Bayern / NRW / niederlaendische Provinzen | 40 / rund 50 / 5 bis 13 Minuten |
+| Strassen zusammengefuehrt | 1387 MB, keine fehlenden Knoten |
+| Cutter / PosUnifier / WayLinker | 121 / 90 / 200 Sekunden |
+| Arbeitsverzeichnis in der Spitze | 2074 MB |
+| `E5_N50.rd5` | 168 MB |
+
+Alle Regionen haben die Abnahme bestanden, dazu fuenf Fahrten ueber die Grenze:
+Koeln – Cloppenburg 250,5 km, Koeln – Arnhem 153,7 km, Groningen – Assen 27,8 km,
+Groningen – Leer 70,6 km, Utrecht – Rotterdam 54,9 km.
+
+**Faehrkacheln.** Faehrlinien nach Finnland und England erzeugen Kacheln ohne
+Strassennetz. Kacheln ausserhalb der Regionen werden vor der Abnahme entfernt.
+
+**Profile unter Kosten 1.** BRouter setzt Kosten von mindestens 1 je Meter
+voraus. Faellt ein Profil darunter, verwirft es gueltige Wege und meldet "error
+re-tracking track". Die App-Profile brauchen dafuer `mincostfactor` (Branch
+`fix/routing-tempo`), das Pruefprofil rechnet mit Faktor 5.
+
+**Neustart nach einem Fehler.** `regionen_aus_lauf` uebernimmt fertige Regionen
+eines frueheren Laufs, `routing_aus_lauf` zusaetzlich dessen Kacheln, wenn nur
+die Abnahme gescheitert ist. Beides geht drei Tage lang.

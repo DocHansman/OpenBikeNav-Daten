@@ -71,10 +71,11 @@ def kind_of(name):
     if name.endswith(".cameras.tsv"):
         return "cameras"
     # Same reasoning for the address index (build_places.py's
-    # <region-id>.places.sqlite) -- ".sqlite" happens to be unambiguous today
-    # too, but an explicit check keeps that true on purpose.
+    # <region-id>.places.sqlite), which shares its extension with the POIs.
     if name.endswith(".places.sqlite"):
         return "places"
+    if name.endswith(".pois.sqlite"):  # build_pois.py
+        return "pois"
     ext = os.path.splitext(name)[1].lower()
     return KIND_BY_EXT.get(ext, "other")
 

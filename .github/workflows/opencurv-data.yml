@@ -264,6 +264,11 @@ jobs:
           python3 tools/pipeline/bin/build_places.py \
             raw/src.osm.pbf "out/$REGION_ID/$REGION_ID.places.sqlite" "$REGION_ID"
 
+      - name: Tankstellen und Pausenorte extrahieren
+        run: |
+          python3 tools/pipeline/bin/build_pois.py \
+            raw/src.osm.pbf "out/$REGION_ID/$REGION_ID.pois.sqlite" "$REGION_ID"
+
       - name: Kurven-Score anbringen
         run: |
           tools/pipeline/bin/run_scorer.sh raw/src.osm.pbf raw/scored.osm.pbf "$CURVE_LEVELS"

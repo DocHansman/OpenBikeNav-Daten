@@ -1,0 +1,110 @@
+name: Tankstellen und Pausenorte
+
+# Baut nur die kleinen Dateien <region>.pois.sqlite fuer alle Regionen und legt
+# sie in das neueste Kartenpaket. Karten und Routing bleiben unveraendert, der
+# stundenlange volle Lauf ist dafuer nicht noetig.
+#
+# Ein Pull Request, der die beteiligten Skripte aendert, baut alles, aber
+# veroeffentlicht nichts.
+
+on:
+  workflow_dispatch:
+    inputs:
+      veroeffentlichen:
+        description: 'In das neueste Kartenpaket legen (aus = nur bauen)'
+        required: true
+        default: false
+        type: boolean
+  pull_request:
+    paths:
+      - .github/workflows/orte.yml
+      - tools/pipeline/bin/build_pois.py
+      - tools/pipeline/bin/add_to_catalog.py
+      - tools/pipeline/bin/test_build_pois.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orte-${{ github.ref }}
+
+jobs:
+  vorbereiten:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m pip install --quiet osmium
+          python3 tools/pipeline/bin/test_build_pois.py
+      - id: m
+        run: echo "matrix=$(python3 tools/pipeline/bin/regions.py matrix --only all)" >> "$GITHUB_OUTPUT"
+
+  orte:
+    name: ${{ matrix.name }}
+    needs: vorbereiten
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      # Geofabrik weist viele gleichzeitige Downloads ab.
+      max-parallel: 6
+      matrix: ${{ fromJSON(needs.vorbereiten.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet osmium
+      - name: Rohdaten holen
+        run: |
+          curl -sSL -f --retry 8 --retry-delay 30 --retry-all-errors -o src.osm.pbf \
+            "https://download.geofabrik.de/${{ matrix.source }}-latest.osm.pbf"
+      - name: Orte extrahieren
+        run: |
+          mkdir -p out
+          python3 tools/pipeline/bin/build_pois.py src.osm.pbf \
+            "out/${{ matrix.id }}.pois.sqlite" "${{ matrix.id }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orte-${{ matrix.id }}
+          path: out/
+          retention-days: 3
+          if-no-files-found: error
+
+  eintragen:
+    name: In das Kartenpaket eintragen
+    needs: orte
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: orte-*
+          merge-multiple: true
+          path: neu
+      - name: Katalog ergaenzen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release list --limit 50 --json tagName --jq '[.[].tagName | select(startswith("data-"))] | sort | last')
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          gh release download "$TAG" -p catalog.json -p SHA256SUMS
+          python3 tools/pipeline/bin/add_to_catalog.py catalog.json neu/*.pois.sqlite
+          sed -i '/\.pois\.sqlite$/d' SHA256SUMS
+          (cd neu && sha256sum *.pois.sqlite) >> SHA256SUMS
+          ls -l neu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: katalog
+          path: |
+            catalog.json
+            SHA256SUMS
+          retention-days: 14
+      # Zuerst die Dateien, dann der Katalog, der auf sie zeigt.
+      - name: Veroeffentlichen
+        if: ${{ inputs.veroeffentlichen }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$TAG" --clobber neu/*.pois.sqlite
+          gh release upload "$TAG" --clobber catalog.json SHA256SUMS

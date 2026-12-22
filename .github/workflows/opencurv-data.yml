@@ -212,9 +212,12 @@ jobs:
         run: |
           SRC=$(python3 tools/pipeline/bin/regions.py get "$REGION_ID" source)
           mkdir -p raw
-          curl -sSL -f --retry 3 -o raw/src.osm.pbf \
+          # Geofabrik weist bei vielen gleichzeitigen Jobs einzelne Verbindungen
+          # ab. Das zaehlt fuer curl ohne --retry-all-errors nicht als Wiederholfall.
+          GET="curl -sSL -f --retry 8 --retry-delay 30 --retry-all-errors"
+          $GET -o raw/src.osm.pbf \
             "https://download.geofabrik.de/${SRC}-latest.osm.pbf"
-          curl -sSL -f --retry 3 -o raw/src.osm.pbf.md5 \
+          $GET -o raw/src.osm.pbf.md5 \
             "https://download.geofabrik.de/${SRC}-latest.osm.pbf.md5"
           # Geofabrik liefert die Pruefsumme mit dem Originalnamen davor.
           EXPECT=$(awk '{print $1}' raw/src.osm.pbf.md5)

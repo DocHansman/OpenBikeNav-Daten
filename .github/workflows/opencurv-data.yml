@@ -1,0 +1,586 @@
+name: OpenCurv Daten-Pipeline
+
+# ============================================================================
+# Baut aus Geofabrik-Rohdaten und Copernicus-Hoehen die Artefakte, die die App
+# spaeter AUSSCHLIESSLICH laedt, und veroeffentlicht sie als GitHub-Release.
+#
+# Welche Regionen gebaut werden, steht NUR in tools/pipeline/config/regions.json.
+# Dieser Workflow kennt keine Region beim Namen.
+#
+# Aufbau (die Aufteilung in Jobs ist Plattenplatz-Disziplin, keine Kosmetik --
+# ein freier Runner hat nur rund 14 GB frei):
+#
+#   vorbereiten -> brouter (Fat-Jar, gecacht)
+#               -> region  (Matrix, ein Job je Bundesland oder Provinz:
+#                           Kurven-Score, Karte, Blitzer, Adressen, Strassenauszug)
+#               -> hoehen  (Matrix, ein Job je 5x5-Grad-Hoehenkachel)
+#               -> routing (EIN Job: alle Strassenauszuege zusammenfuehren und
+#                           jede .rd5-Kachel genau einmal bauen)
+#               -> arena   (Testarena als Demo-Paket)
+#               -> release (sammelt ein, baut den Katalog, veroeffentlicht)
+#
+# Warum das Routing nicht je Region gebaut wird: BRouter liest je 5x5-Grad-Feld
+# genau eine Datei, und NRW, Niedersachsen und Gelderland teilen sich E5_N50.
+# Je Region gebaut endet das Strassennetz an der Landesgrenze.
+#
+# Folge: Fehlt eine Region, haette die gemeinsame Kachel dort ein Loch. Der
+# Routing-Job laeuft deshalb nur, wenn ALLE Regionen fertig sind (gescheiterte
+# Jobs einzeln neu starten), und veroeffentlicht wird nur bei region = all.
+# ============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      region:
+        description: 'Region-IDs aus regions.json mit Komma (nur Test), oder "all"'
+        required: true
+        default: 'all'
+        type: string
+      dry_run:
+        description: 'Nur bauen und pruefen, KEIN Release veroeffentlichen'
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: 'Release-Tag (leer = data-JJJJMMTT)'
+        required: false
+        default: ''
+        type: string
+  # Kein monatlicher Zeitplan in dieser Kopie: das Repo ist privat, ein Lauf
+  # ueber alle Regionen wuerde das Actions-Kontingent verbrauchen.
+
+permissions:
+  contents: write
+
+concurrency:
+  group: opencurv-data-${{ github.event.inputs.region || 'all' }}
+  cancel-in-progress: false
+
+env:
+  # Muss zur lookups.dat der App passen. Auf 'master' bricht der Cutter ab,
+  # weil das dortige trekking.brf Tags nennt, die unsere lookups.dat nicht kennt.
+  BROUTER_REF: v1.7.9
+  JAVA_VERSION: '17'
+  # Festgelegt statt 'latest': eine neue Version verlangte ploetzlich Java 25,
+  # und die Datenpakete kamen ohne Karten heraus.
+  OPENCURV_PLANETILER_VERSION: v0.11.2
+
+jobs:
+  # --------------------------------------------------------------------------
+  vorbereiten:
+    name: Konfiguration pruefen
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      dem_matrix: ${{ steps.m.outputs.dem_matrix }}
+      release_tag: ${{ steps.t.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: regions.json validieren
+        run: python3 tools/pipeline/bin/regions.py check
+
+      - id: m
+        name: Matrix aufbauen
+        run: |
+          M=$(python3 tools/pipeline/bin/regions.py matrix \
+                --only "${{ github.event.inputs.region || 'all' }}")
+          echo "matrix=$M" >> "$GITHUB_OUTPUT"
+          D=$(python3 tools/pipeline/bin/regions.py dem-matrix \
+                --only "${{ github.event.inputs.region || 'all' }}")
+          echo "dem_matrix=$D" >> "$GITHUB_OUTPUT"
+          echo "$M" | python3 -m json.tool >> "$GITHUB_STEP_SUMMARY"
+
+      - id: t
+        name: Release-Tag festlegen
+        run: |
+          T="${{ github.event.inputs.release_tag }}"
+          [ -n "$T" ] || T="$(python3 tools/pipeline/bin/regions.py release tagPrefix)$(date -u +%Y%m%d)"
+          echo "tag=$T" >> "$GITHUB_OUTPUT"
+          echo "Release-Tag: $T" >> "$GITHUB_STEP_SUMMARY"
+
+  # --------------------------------------------------------------------------
+  brouter:
+    name: BRouter-Mapcreator bauen
+    runs-on: ubuntu-latest
+    outputs:
+      rev: ${{ steps.b.outputs.rev }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # Das im Repo einvendorte brouter/-Modul enthaelt KEINEN btools.mapcreator
+      # (nachgewiesen in 1.Doku/RD5_Pipeline.md, 2.5). Die Kachelerzeugung
+      # braucht deshalb den Upstream.
+      - name: Upstream-BRouter klonen
+        run: git clone --depth 1 --branch "$BROUTER_REF" https://github.com/abrensch/brouter.git upstream
+
+      - id: b
+        name: Revision festhalten
+        working-directory: upstream
+        run: echo "rev=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: brouter-gradle-${{ steps.b.outputs.rev }}
+          restore-keys: brouter-gradle-
+
+      - name: Fat-Jar bauen
+        working-directory: upstream
+        run: ./gradlew :brouter-server:fatJar --console=plain -q
+
+      - name: Jar und Filterprofile einsammeln
+        run: |
+          mkdir -p out/profiles2
+          cp upstream/brouter-server/build/libs/brouter-*-all.jar out/brouter-all.jar
+          cp upstream/misc/profiles2/all.brf \
+             upstream/misc/profiles2/trekking.brf \
+             upstream/misc/profiles2/softaccess.brf out/profiles2/
+          ls -l out out/profiles2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brouter-mapcreator
+          path: out/
+          retention-days: 5
+
+  # --------------------------------------------------------------------------
+  region:
+    name: ${{ matrix.name }}
+    needs: [vorbereiten]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      # WICHTIG: Eine gescheiterte Region darf die anderen nicht mitreissen.
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.vorbereiten.outputs.matrix) }}
+    env:
+      REGION_ID: ${{ matrix.id }}
+      CURVE_LEVELS: ${{ matrix.curveLevels }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Zwei JDKs mit Absicht: der Kurven-Scorer laeuft auf 17, Planetiler
+      # verlangt 25 (gemessen: UnsupportedClassVersionError,
+      # Klassendateiversion 65 gegen 61). setup-java legt beide ab und setzt
+      # JAVA_HOME_17_X64 / JAVA_HOME_25_X64.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            17
+
+      - name: Java 17 als Standard setzen
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+
+      - name: Werkzeuge
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          python3 -m pip install --quiet --disable-pip-version-check osmium
+
+      - name: Plattenplatz am Anfang
+        id: disk0
+        run: |
+          df -h / | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "free_kb=$(df -k --output=avail / | tail -1)" >> "$GITHUB_OUTPUT"
+
+      # Vorinstalliertes, das wir sicher nicht brauchen. Bringt auf
+      # ubuntu-latest erfahrungsgemaess zweistellige GB -- der Grund, warum
+      # auch grosse Regionen auf den freien Runner passen.
+      - name: Platz schaffen
+        run: |
+          # NICHT "$AGENT_TOOLSDIRECTORY" (= /opt/hostedtoolcache) loeschen:
+          # dort liegen die JDKs, die setup-java zwei Schritte vorher abgelegt
+          # hat. Der erste echte Actions-Lauf ist genau daran gescheitert -
+          # "JAVA_HOME is set to an invalid directory". /usr/local/lib/android
+          # allein bringt rund 9 GB, das reicht.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost || true
+          echo "JAVA_HOME=$JAVA_HOME  ->  $([ -x "$JAVA_HOME/bin/java" ] && echo ok || echo FEHLT)"
+          df -h /
+
+      - name: Rohdaten holen
+        run: |
+          SRC=$(python3 tools/pipeline/bin/regions.py get "$REGION_ID" source)
+          mkdir -p raw
+          curl -sSL -f --retry 3 -o raw/src.osm.pbf \
+            "https://download.geofabrik.de/${SRC}-latest.osm.pbf"
+          curl -sSL -f --retry 3 -o raw/src.osm.pbf.md5 \
+            "https://download.geofabrik.de/${SRC}-latest.osm.pbf.md5"
+          # Geofabrik liefert die Pruefsumme mit dem Originalnamen davor.
+          EXPECT=$(awk '{print $1}' raw/src.osm.pbf.md5)
+          ACTUAL=$(md5sum raw/src.osm.pbf | awk '{print $1}')
+          if [ "$EXPECT" != "$ACTUAL" ]; then
+            echo "FEHLER: md5 der heruntergeladenen PBF stimmt nicht." >&2
+            echo "  erwartet: $EXPECT" >&2
+            echo "  bekommen: $ACTUAL" >&2
+            exit 1
+          fi
+          rm -f raw/src.osm.pbf.md5
+          ls -lh raw/
+
+      # Unabhaengig vom Kurven-Score: liest nur highway=speed_camera-Nodes und
+      # enforcement=maxspeed-Relationen, deshalb vor der Score-Stufe (die
+      # raw/src.osm.pbf anschliessend loescht) statt danach.
+      - name: Blitzer extrahieren
+        run: |
+          mkdir -p "out/$REGION_ID"
+          python3 tools/pipeline/bin/build_cameras.py \
+            raw/src.osm.pbf "out/$REGION_ID/$REGION_ID.cameras.tsv"
+          wc -l "out/$REGION_ID/$REGION_ID.cameras.tsv"
+
+      # Wie beim Blitzer-Schritt: unabhaengig vom Kurven-Score, deshalb vor
+      # der Score-Stufe (die raw/src.osm.pbf danach loescht) statt danach.
+      # build_places.py macht zwei Lesedurchgaenge selbst (siehe dortiger
+      # Modul-Docstring) -- kein zusaetzlicher hier.
+      - name: Adress-Index bauen
+        run: |
+          mkdir -p "out/$REGION_ID"
+          python3 tools/pipeline/bin/build_places.py \
+            raw/src.osm.pbf "out/$REGION_ID/$REGION_ID.places.sqlite" "$REGION_ID"
+
+      - name: Kurven-Score anbringen
+        run: |
+          tools/pipeline/bin/run_scorer.sh raw/src.osm.pbf raw/scored.osm.pbf "$CURVE_LEVELS"
+          # PLATTENPLATZ: Ab hier zaehlt nur noch die bewertete Datei.
+          # (Planetiler weiter unten liest ebenfalls die bewertete Datei --
+          # die Geometrie ist identisch, nur ein Tag mehr.)
+          rm -f raw/src.osm.pbf
+          df -h /
+
+      - name: Strassenauszug fuer den Routing-Job
+        run: |
+          tools/pipeline/bin/extract_roads.sh \
+            raw/scored.osm.pbf "roads/$REGION_ID.osm.pbf"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roads-${{ matrix.id }}
+          path: roads/
+          retention-days: 3
+          if-no-files-found: error
+
+      # Planetilers Zusatzdaten sind regionsunabhaengig und gross (gemessen:
+      # water-polygons-split-3857.zip allein rund 950 MB). Ohne Cache zahlt
+      # jede der 16 Regionen diesen Download erneut.
+      - uses: actions/cache@v4
+        if: contains(matrix.artifacts, 'pmtiles')
+        with:
+          path: planetiler-sources
+          key: planetiler-sources-v2
+
+      - name: Vektorkacheln bauen
+        if: contains(matrix.artifacts, 'pmtiles')
+        env:
+          OPENCURV_XMX_TILES: 5g
+          PLANETILER_DOWNLOAD_DIR: ${{ github.workspace }}/planetiler-sources
+        run: |
+          export JAVA_HOME="$JAVA_HOME_25_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          # Drittes Argument ausdruecklich: sonst leitet das Skript sein
+          # Arbeitsverzeichnis aus dem Ausgabepfad ab und das Aufraeumen
+          # unten trifft ins Leere.
+          tools/pipeline/bin/build_pmtiles.sh raw/scored.osm.pbf \
+            "out/$REGION_ID/$REGION_ID.pmtiles" work/planetiler
+          rm -rf work/planetiler
+          df -h /
+
+      - name: Rohdaten endgueltig freigeben
+        run: |
+          rm -rf raw work
+          df -h /
+
+      - name: Plattenplatz-Bilanz
+        run: |
+          {
+            echo "### Plattenplatz ${{ matrix.name }}"
+            echo ""
+            echo '```'
+            df -h /
+            echo '```'
+            echo ""
+            echo "Ergebnis:"
+            echo '```'
+            ls -l "out/$REGION_ID"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: region-${{ matrix.id }}
+          path: out/${{ matrix.id }}/
+          retention-days: 3
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------
+  hoehen:
+    name: Hoehen ${{ matrix.tile }}
+    needs: [vorbereiten, brouter]
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.vorbereiten.outputs.dem_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Hoehendaten sind teuer zu erzeugen (rund 30 MB GeoTIFF je Grad-Feld)
+      # und aendern sich praktisch nie -> aggressiv cachen. Die Kachel ist immer
+      # vollstaendig, ihr Inhalt haengt also nicht von der Regionsauswahl ab.
+      - uses: actions/cache@v4
+        id: c
+        with:
+          path: dem/srtm1_bef
+          key: dem-glo30-voll-${{ matrix.arcsec }}-${{ matrix.tile }}
+
+      - uses: actions/setup-java@v4
+        if: steps.c.outputs.cache-hit != 'true'
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - uses: actions/download-artifact@v4
+        if: steps.c.outputs.cache-hit != 'true'
+        with:
+          name: brouter-mapcreator
+          path: brouter-mc
+
+      - name: Hoehenkachel bauen
+        if: steps.c.outputs.cache-hit != 'true'
+        env:
+          OPENCURV_BROUTER_JAR: ${{ github.workspace }}/brouter-mc/brouter-all.jar
+        run: |
+          # gdal-bin: Copernicus GLO-30 liegt als COG mit breitenabhaengiger
+          # Spaltenzahl vor und muss auf das starre 3601x3601-Gitter des
+          # .hgt-Formats umgerechnet werden.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gdal-bin
+          python3 tools/pipeline/bin/fetch_dem.py --bef-tile "${{ matrix.tile }}" \
+            --hgt-dir dem/hgt --bef-dir dem/srtm1_bef --arcsec "${{ matrix.arcsec }}"
+          rm -rf dem/hgt
+          du -sh dem/srtm1_bef
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hoehen-${{ matrix.tile }}
+          path: dem/srtm1_bef/
+          retention-days: 3
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------
+  routing:
+    name: Routing-Kacheln (alle Regionen gemeinsam)
+    needs: [vorbereiten, brouter, region, hoehen]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Werkzeuge und Platz
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /usr/local/share/boost || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          df -h /
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: brouter-mapcreator
+          path: brouter-mc
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: roads-*
+          merge-multiple: true
+          path: roads
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hoehen-*
+          merge-multiple: true
+          path: dem
+
+      - name: Strassen aller Regionen zusammenfuehren
+        run: |
+          ls -lh roads
+          tools/pipeline/bin/merge_roads.sh merged/roads.osm.pbf roads/*.osm.pbf
+          rm -rf roads
+          df -h /
+
+      - name: Routing-Kacheln bauen
+        env:
+          OPENCURV_BROUTER_JAR: ${{ github.workspace }}/brouter-mc/brouter-all.jar
+          OPENCURV_UPSTREAM_PROFILES: ${{ github.workspace }}/brouter-mc/profiles2
+          OPENCURV_XMX: 5500M
+        run: |
+          export OPENCURV_STEP_SUMMARY="$GITHUB_STEP_SUMMARY"
+          tools/pipeline/bin/build_rd5.sh merged/roads.osm.pbf dem out/routing work/rd5
+          df -h /
+
+      - name: Routing-Kacheln abnehmen
+        env:
+          OPENCURV_BROUTER_JAR: ${{ github.workspace }}/brouter-mc/brouter-all.jar
+          MATRIX: ${{ needs.vorbereiten.outputs.matrix }}
+        run: |
+          IDS=$(python3 -c "import json,os; print(*[r['id'] for r in json.loads(os.environ['MATRIX'])['include']])")
+          # Ohne pipefail wuerde 'tee' eine gescheiterte Abnahme verdecken.
+          set -o pipefail
+          # shellcheck disable=SC2086
+          tools/pipeline/bin/verify_routing.sh out/routing $IDS --expect-elevation \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: routing-tiles
+          path: out/routing/
+          retention-days: 3
+          if-no-files-found: error
+
+  # --------------------------------------------------------------------------
+  arena:
+    name: Testarena als Demo-Paket
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: arena-gradle-${{ hashFiles('tools/testarena/**/*.gradle.kts') }}
+          restore-keys: arena-gradle-
+
+      # Der Auftraggeber will die synthetische Testkarte ausdruecklich als
+      # Artefakt, damit sich der Kurven-Algorithmus jederzeit nachmessen laesst.
+      - name: Arena erzeugen
+        run: ./gradlew -p tools/testarena generateArena --console=plain
+
+      - name: Demo-Paket schnueren
+        run: |
+          mkdir -p out
+          # Genau die Dateien, die den Messstand ausmachen: die synthetische
+          # Karte in beiden Formaten, die analytisch bekannte Wahrheit dazu
+          # und die Anleitung. Kein Build-Muell.
+          ( cd tools/testarena && zip -qr "$GITHUB_WORKSPACE/out/testarena-demo.zip" \
+              data arena_truth.json README.md )
+          ls -lh out/
+          unzip -l out/testarena-demo.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: testarena
+          path: out/
+          retention-days: 3
+
+  # --------------------------------------------------------------------------
+  release:
+    name: Katalog bauen und veroeffentlichen
+    needs: [vorbereiten, brouter, routing, arena]
+    # Die Testarena ist Beiwerk und darf eine Veroeffentlichung nicht aufhalten.
+    if: ${{ !cancelled() && needs.routing.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Platz schaffen
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+
+      # Ohne die Zwischenstaende roads-* und hoehen-*: die braucht hier niemand.
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{region-*,routing-tiles,testarena}'
+          path: dl
+
+      - name: Was ist angekommen?
+        run: |
+          find dl -type f -printf '%10s  %p\n' | sort -k2
+
+      - name: Katalog erzeugen
+        env:
+          OPENCURV_BROUTER_REV: ${{ needs.brouter.outputs.rev }}
+          OPENCURV_CURVE_LEVELS: '16'
+          OPENCURV_SCORER_ID: ${{ github.sha }}
+        run: |
+          mkdir -p assets/routing shared
+          mv dl/routing-tiles/lookups.dat shared/lookups.dat
+          mv dl/routing-tiles/*.rd5 assets/routing/
+          ARGS=""
+          for d in dl/region-*; do
+            [ -d "$d" ] || continue
+            RID="${d#dl/region-}"
+            mkdir -p "assets/$RID"
+            # Dateinamen mit Regionspraefix, damit gleichnamige Dateien
+            # verschiedener Regionen sich im Release nicht ueberschreiben.
+            for f in "$d"/*; do
+              [ -f "$f" ] || continue
+              b=$(basename "$f")
+              case "$b" in
+                "$RID"*) mv "$f" "assets/$RID/$b" ;;
+                *)       mv "$f" "assets/$RID/${RID}_$b" ;;
+              esac
+            done
+            ARGS="$ARGS --region $RID:assets/$RID"
+          done
+          if [ -d dl/testarena ]; then
+            cp dl/testarena/* shared/ || true
+          fi
+          python3 tools/pipeline/bin/make_catalog.py \
+            --out catalog.json \
+            --release-tag "${{ needs.vorbereiten.outputs.release_tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --max-bytes "$(python3 tools/pipeline/bin/regions.py release maxAssetBytes)" \
+            --split \
+            --routing assets/routing --shared shared $ARGS
+          python3 -m json.tool catalog.json | head -60
+
+      - name: Pruefsummen und Bilanz
+        run: |
+          find assets shared -type f -exec sha256sum {} \; | sed 's| .*/| |' > SHA256SUMS
+          echo "### Release ${{ needs.vorbereiten.outputs.release_tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/pipeline/bin/catalog_summary.py catalog.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Veroeffentlichen
+        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.region == 'all' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.vorbereiten.outputs.release_tag }}"
+          gh release view "$TAG" >/dev/null 2>&1 \
+            || gh release create "$TAG" --title "OpenCurv Daten $TAG" \
+                 --notes "Automatisch erzeugt von .github/workflows/opencurv-data.yml. Einstiegspunkt fuer die App ist catalog.json."
+          # --clobber, damit ein Wiederholungslauf einzelne Regionen ersetzen
+          # kann, ohne das ganze Release neu zu bauen.
+          gh release upload "$TAG" --clobber \
+            catalog.json SHA256SUMS \
+            $(find assets shared -type f)
+
+      - name: Trockenlauf-Hinweis
+        if: ${{ github.event.inputs.dry_run == 'true' || github.event.inputs.region != 'all' }}
+        run: |
+          echo "::notice title=Trockenlauf::dry_run war gesetzt oder nicht alle Regionen gewaehlt. Es wurde NICHTS veroeffentlicht. Der fertige Katalog und alle Dateien liegen als Workflow-Artefakt bereit."
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            catalog.json
+            SHA256SUMS
+          retention-days: 14

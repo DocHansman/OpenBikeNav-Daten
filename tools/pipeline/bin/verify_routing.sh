@@ -22,9 +22,12 @@ for a in "$@"; do
 done
 [ "${#IDS[@]}" -gt 0 ] || { echo "FEHLER: keine Region angegeben." >&2; exit 1; }
 
+# Alles pruefen und erst am Ende abbrechen: sonst zeigt jeder lange Lauf nur
+# den jeweils ersten Fehler.
+BAD=()
 for r in "${IDS[@]}"; do
   echo "== $r"
-  "$HERE/verify_region.sh" "$RD5DIR" "$r" ${OPTS[@]+"${OPTS[@]}"}
+  "$HERE/verify_region.sh" "$RD5DIR" "$r" ${OPTS[@]+"${OPTS[@]}"} 2>&1 || BAD+=("$r")
 done
 
 # Profile und Klassen der letzten Regionsabnahme weiterbenutzen.
@@ -43,12 +46,12 @@ while IFS='|' read -r name wp; do
   [ -n "$name" ] || continue
   # shellcheck disable=SC2086
   OUT=$(java -cp "$JAR:$WORK/classes" RouteCheck "$RD5DIR" "$WORK/profiles" vfy_neutral $wp </dev/null) \
-    || { echo "ABNAHME FEHLGESCHLAGEN (Grenze $name): $OUT" >&2; exit 1; }
+    || { echo "ABNAHME FEHLGESCHLAGEN (Grenze $name): $OUT"; BAD+=("$name"); continue; }
   # BRouter haengt ein Ziel ausserhalb des Netzes stillschweigend an die
   # naechste bekannte Strasse. "Route gefunden" beweist also nichts; erst eine
   # Route, die mindestens so lang ist wie die Luftlinie, kommt wirklich an.
   # shellcheck disable=SC2086
-  "$PY" - "$OUT" $wp <<'PYEOF' || { echo "ABNAHME FEHLGESCHLAGEN (Grenze $name): $OUT" >&2; exit 1; }
+  "$PY" - "$OUT" $wp <<'PYEOF' || { echo "ABNAHME FEHLGESCHLAGEN (Grenze $name): $OUT"; BAD+=("$name"); continue; }
 import math, re, sys
 dist = int(re.search(r"DIST=(\d+)m", sys.argv[1]).group(1))
 lon1, lat1, lon2, lat2 = (math.radians(float(x)) for x in sys.argv[2:6])
@@ -61,4 +64,8 @@ if dist < 0.98 * air:
 PYEOF
   echo "ok: ueber die Grenze, $name: $OUT"
 done <<< "$CHECKS"
+if [ "${#BAD[@]}" -gt 0 ]; then
+  printf 'ROUTING-ABNAHME GESCHEITERT an: %s\n' "$(IFS=,; echo "${BAD[*]}")" >&2
+  exit 1
+fi
 echo "ROUTING-ABNAHME BESTANDEN: ${#IDS[@]} Regionen"

@@ -41,6 +41,11 @@ on:
         required: false
         default: true
         type: boolean
+      regionen_aus_lauf:
+        description: 'Lauf-ID, deren fertige Regionen wiederverwendet werden (leer = neu bauen)'
+        required: false
+        default: ''
+        type: string
       release_tag:
         description: 'Release-Tag (leer = data-JJJJMMTT)'
         required: false
@@ -51,6 +56,7 @@ on:
 
 permissions:
   contents: write
+  actions: read   # Artefakte eines frueheren Laufs lesen (regionen_aus_lauf)
 
 concurrency:
   group: opencurv-data-${{ github.event.inputs.region || 'all' }}
@@ -153,6 +159,7 @@ jobs:
   region:
     name: ${{ matrix.name }}
     needs: [vorbereiten]
+    if: ${{ github.event.inputs.regionen_aus_lauf == '' }}
     runs-on: ${{ matrix.runner }}
     strategy:
       # WICHTIG: Eine gescheiterte Region darf die anderen nicht mitreissen.
@@ -328,6 +335,7 @@ jobs:
   hoehen:
     name: Hoehen ${{ matrix.tile }}
     needs: [vorbereiten, brouter]
+    if: ${{ github.event.inputs.regionen_aus_lauf == '' }}
     runs-on: ubuntu-latest
     strategy:
       max-parallel: 4
@@ -382,6 +390,11 @@ jobs:
   routing:
     name: Routing-Kacheln (alle Regionen gemeinsam)
     needs: [vorbereiten, brouter, region, hoehen]
+    # Entweder sind hier alle Regionen fertig geworden oder in einem frueheren Lauf.
+    if: >-
+      ${{ !cancelled() && needs.brouter.result == 'success' &&
+          (github.event.inputs.regionen_aus_lauf != '' ||
+           (needs.region.result == 'success' && needs.hoehen.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -409,12 +422,16 @@ jobs:
           pattern: roads-*
           merge-multiple: true
           path: roads
+          run-id: ${{ github.event.inputs.regionen_aus_lauf || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@v4
         with:
           pattern: hoehen-*
           merge-multiple: true
           path: dem
+          run-id: ${{ github.event.inputs.regionen_aus_lauf || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Strassen aller Regionen zusammenfuehren
         run: |
@@ -432,6 +449,18 @@ jobs:
           export OPENCURV_STEP_SUMMARY="$GITHUB_STEP_SUMMARY"
           tools/pipeline/bin/build_rd5.sh merged/roads.osm.pbf dem out/routing work/rd5
           df -h /
+
+      # Faehrlinien stehen vollstaendig in den Daten und reichen bis Finnland und
+      # England. Die Kacheln dort enthalten nur Wasserwege und kein Strassennetz.
+      - name: Kacheln ausserhalb der Regionen entfernen
+        env:
+          MATRIX: ${{ needs.vorbereiten.outputs.matrix }}
+        run: |
+          KEEP=$(for r in $(python3 -c "import json,os; print(*[r['id'] for r in json.loads(os.environ['MATRIX'])['include']])"); do
+                   python3 tools/pipeline/bin/regions.py rd5-tiles "$r"; done | sort -u)
+          for f in out/routing/*.rd5; do
+            grep -qx "$(basename "$f")" <<< "$KEEP" || { echo "entfernt: $(basename "$f")"; rm "$f"; }
+          done
 
       - name: Routing-Kacheln abnehmen
         env:
@@ -451,6 +480,15 @@ jobs:
           path: out/routing/
           retention-days: 3
           if-no-files-found: error
+
+      # Zum Nachsehen, wenn die Abnahme scheitert.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ungeprueft-routing
+          path: out/routing/
+          retention-days: 3
+          if-no-files-found: ignore
 
   # --------------------------------------------------------------------------
   arena:
@@ -510,6 +548,14 @@ jobs:
         with:
           pattern: '{region-*,routing-tiles,testarena}'
           path: dl
+
+      - uses: actions/download-artifact@v4
+        if: ${{ github.event.inputs.regionen_aus_lauf != '' }}
+        with:
+          pattern: 'region-*'
+          path: dl
+          run-id: ${{ github.event.inputs.regionen_aus_lauf }}
+          github-token: ${{ github.token }}
 
       - name: Was ist angekommen?
         run: |

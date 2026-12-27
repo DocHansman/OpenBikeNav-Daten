@@ -1,0 +1,33 @@
+name: Gescheiterten Lauf nachstarten
+
+# Wird von opencurv-data.yml angestossen, wenn dort Jobs gescheitert sind.
+# Fertige Regionen bleiben erhalten, nur das Gescheiterte laeuft noch einmal.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lauf:
+        description: 'Lauf-ID'
+        required: true
+        type: string
+
+permissions:
+  actions: write
+
+jobs:
+  nachstarten:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LAUF: ${{ inputs.lauf }}
+    steps:
+      - name: Abwarten und neu starten
+        run: |
+          # Die Pause gibt Geofabrik Zeit und laesst den Lauf zu Ende gehen.
+          sleep 600
+          for _ in $(seq 30); do
+            [ "$(gh run view "$LAUF" --json status --jq .status)" = completed ] && break
+            sleep 60
+          done
+          gh run rerun "$LAUF" --failed

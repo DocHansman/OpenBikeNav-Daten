@@ -57,12 +57,16 @@ on:
         required: false
         default: ''
         type: string
-  # Kein monatlicher Zeitplan in dieser Kopie: das Repo ist privat, ein Lauf
-  # ueber alle Regionen wuerde das Actions-Kontingent verbrauchen.
+  # Einmal im Monat alles neu bauen und veroeffentlichen. Der Zeitplan steht nur
+  # hier im oeffentlichen Repo; im privaten App-Repo kostet ein Lauf Kontingent.
+  # Krumme Minute, weil GitHub Laeufe zur vollen Stunde oft verschiebt.
+  schedule:
+    - cron: '23 1 2 * *'
 
 permissions:
   contents: write
-  actions: read   # Artefakte eines frueheren Laufs lesen (regionen_aus_lauf)
+  issues: write
+  actions: write  # Artefakte frueherer Laeufe lesen, gescheiterte Laeufe nachstarten
 
 concurrency:
   group: opencurv-data-${{ github.event.inputs.region || 'all' }}
@@ -170,7 +174,8 @@ jobs:
     strategy:
       # WICHTIG: Eine gescheiterte Region darf die anderen nicht mitreissen.
       fail-fast: false
-      max-parallel: 8
+      # Geofabrik weist viele gleichzeitige Downloads ab.
+      max-parallel: 5
       matrix: ${{ fromJSON(needs.vorbereiten.outputs.matrix) }}
     env:
       REGION_ID: ${{ matrix.id }}
@@ -629,23 +634,60 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           python3 tools/pipeline/bin/catalog_summary.py catalog.json >> "$GITHUB_STEP_SUMMARY"
 
+      # Die App bietet nur an, was im Katalog steht. Fehlt etwas, bleibt das
+      # bisherige Paket das neueste.
+      - name: Vollstaendigkeit pruefen
+        env:
+          MATRIX: ${{ needs.vorbereiten.outputs.matrix }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          soll = {"maptiles", "routing", "places", "cameras", "pois"}
+          ist = {r["id"]: {f["kind"] for f in r["files"]}
+                 for r in json.load(open("catalog.json"))["regions"]}
+          fehlt = ["%s: %s" % (r["id"], ", ".join(sorted(soll - ist.get(r["id"], set()))))
+                   for r in json.loads(os.environ["MATRIX"])["include"]
+                   if soll - ist.get(r["id"], set())]
+          if fehlt:
+              sys.exit("FEHLER: Im Katalog fehlen Dateien.\n" + "\n".join(fehlt))
+          print("ok: %d Regionen vollstaendig" % len(ist))
+          PY
+
       - name: Veroeffentlichen
-        if: ${{ github.event.inputs.dry_run != 'true' && github.event.inputs.region == 'all' }}
+        if: ${{ github.event.inputs.dry_run != 'true' && (github.event_name == 'schedule' || github.event.inputs.region == 'all') }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ needs.vorbereiten.outputs.release_tag }}"
           gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --title "OpenCurv Daten $TAG" \
+            || gh release create "$TAG" --draft --title "OpenCurv Daten $TAG" \
                  --notes "Automatisch erzeugt von .github/workflows/opencurv-data.yml. Einstiegspunkt fuer die App ist catalog.json."
           # --clobber, damit ein Wiederholungslauf einzelne Regionen ersetzen
           # kann, ohne das ganze Release neu zu bauen.
           gh release upload "$TAG" --clobber \
             catalog.json SHA256SUMS \
             $(find assets shared -type f)
+          # Erst jetzt sichtbar machen: vorher faende die App ein halbes Paket.
+          gh release edit "$TAG" --draft=false --latest
+
+      # GitHub schaltet Zeitplaene in oeffentlichen Repos nach 60 Tagen ohne
+      # Aktivitaet ab. Der Eintrag je Paket ist ein Commit und verhindert das.
+      - name: Paket in PAKETE.md eintragen
+        if: ${{ github.event.inputs.dry_run != 'true' && (github.event_name == 'schedule' || github.event.inputs.region == 'all') }}
+        env:
+          TAG: ${{ needs.vorbereiten.outputs.release_tag }}
+        run: |
+          git fetch -q origin main
+          git checkout -q -f -B main origin/main
+          grep -qF "[$TAG]" PAKETE.md && exit 0
+          echo "- [$TAG](../../releases/tag/$TAG), [Lauf](../../actions/runs/$GITHUB_RUN_ID)" >> PAKETE.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -q -m "Paket $TAG veroeffentlicht" PAKETE.md
+          git push -q origin main
 
       - name: Trockenlauf-Hinweis
-        if: ${{ github.event.inputs.dry_run == 'true' || github.event.inputs.region != 'all' }}
+        if: ${{ github.event_name != 'schedule' && (github.event.inputs.dry_run == 'true' || github.event.inputs.region != 'all') }}
         run: |
           echo "::notice title=Trockenlauf::dry_run war gesetzt oder nicht alle Regionen gewaehlt. Es wurde NICHTS veroeffentlicht. Der fertige Katalog und alle Dateien liegen als Workflow-Artefakt bereit."
 
@@ -656,3 +698,25 @@ jobs:
             catalog.json
             SHA256SUMS
           retention-days: 14
+
+  # --------------------------------------------------------------------------
+  # Einzelne Regionen scheitern gelegentlich an abgewiesenen Downloads. Ein Lauf
+  # kann sich nicht selbst neu starten, das uebernimmt nachstarten.yml.
+  nachfassen:
+    name: Bei Fehlern nachstarten
+    needs: [vorbereiten, brouter, region, hoehen, routing, release]
+    if: ${{ failure() && github.event.inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Gescheiterte Jobs neu starten lassen
+        if: ${{ fromJSON(github.run_attempt) < 4 }}
+        run: gh workflow run nachstarten.yml -R "$GITHUB_REPOSITORY" --ref main -f lauf="$GITHUB_RUN_ID"
+
+      - name: Nach dem vierten Versuch melden
+        if: ${{ fromJSON(github.run_attempt) >= 4 && github.event_name == 'schedule' }}
+        run: |
+          gh issue create -R "$GITHUB_REPOSITORY" \
+            --title "Monatlicher Kartenbau gescheitert (${{ needs.vorbereiten.outputs.release_tag }})" \
+            --body "Auch der vierte Versuch ist gescheitert: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Das bisherige Kartenpaket bleibt gueltig."

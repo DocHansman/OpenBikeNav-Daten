@@ -7,7 +7,12 @@ Niederlande. Die fertigen Dateien liegen unter
 
 ## Daten neu bauen
 
-Unter **Actions → OpenCurv Daten-Pipeline → Run workflow**:
+Am 2. jedes Monats baut GitHub alles neu und veröffentlicht ein neues Paket
+(Liste in [PAKETE.md](PAKETE.md)). Scheitern einzelne Regionen, startet
+`nachstarten.yml` nur diese noch bis zu dreimal. Klappt es dann nicht, entsteht
+ein Issue, und das bisherige Paket bleibt das neueste.
+
+Von Hand unter **Actions → OpenCurv Daten-Pipeline → Run workflow**:
 
 | Zweck | `region` | `dry_run` |
 |---|---|---|

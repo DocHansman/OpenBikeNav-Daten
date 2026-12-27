@@ -1189,3 +1189,11 @@ re-tracking track". Die App-Profile brauchen dafuer `mincostfactor` (Branch
 **Neustart nach einem Fehler.** `regionen_aus_lauf` uebernimmt fertige Regionen
 eines frueheren Laufs, `routing_aus_lauf` zusaetzlich dessen Kacheln, wenn nur
 die Abnahme gescheitert ist. Beides geht drei Tage lang.
+
+**Monatlicher Lauf** (seit 27.12.2026, nur in OpenBikeNav-Daten): am 2. jedes
+Monats um 01:23 UTC, alle Regionen, mit Veroeffentlichung. Tankstellen und
+Pausenorte entstehen dabei mit; `orte.yml` dient nur noch dem Nachliefern in ein
+bestehendes Paket. Ein Paket erscheint erst, wenn alle Dateien hochgeladen sind
+und jede Region Karte, Routing, Adressen, Blitzer und Orte hat. Der Commit in
+`PAKETE.md` haelt den Zeitplan aktiv, denn GitHub schaltet ihn in oeffentlichen
+Repos nach 60 Tagen ohne Aktivitaet ab.

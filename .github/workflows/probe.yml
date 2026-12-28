@@ -17,6 +17,8 @@ jobs:
         run: |
           git worktree add -q ../alt origin/main
           (cd ../alt && ./gradlew -p tools/curvescore installDist --console=plain -q)
+          git worktree add -q ../vor 9d3ecc1
+          (cd ../vor && ./gradlew -p tools/curvescore installDist --console=plain -q)
           ./gradlew -p tools/curvescore test installDist --console=plain
       - name: Daten holen
         run: |
@@ -27,13 +29,13 @@ jobs:
       - name: Vergleich
         run: |
           alt=$(ls ../alt/tools/curvescore/build/install/*/bin/opencurv-curvescore); neu=$(ls tools/curvescore/build/install/*/bin/opencurv-curvescore)
+          neu1=$(ls ../vor/tools/curvescore/build/install/*/bin/opencurv-curvescore)
           s() { # Name Programm Heap Region
             set +e
-            JAVA_OPTS="-Xmx$3" /usr/bin/time -f "%es %MkB" "$2" score --in $4.osm.pbf --json "$1.json" --levels 16 > "$1.log" 2>&1
-            echo "ERGEBNIS $1 heap=$3 $4 exit=$? groesse=$(stat -c %s $1.json 2>/dev/null) $(grep -o 'OutOfMemoryError.*' $1.log | head -1) $(tail -1 $1.log)"
+            JAVA_OPTS="-Xmx$3 -XX:+ExitOnOutOfMemoryError" timeout 480 /usr/bin/time -f "%es %MkB" "$2" score --in $4.osm.pbf --json "$1.json" --levels 16 > "$1.log" 2>&1
+            echo "ERGEBNIS $1 heap=$3 $4 exit=$? groesse=$(stat -c %s $1.json 2>/dev/null) $(grep -o 'OutOfMemoryError.*' $1.log | head -1) $(tail -1 $1.log) $(grep gelesen $1.log)"
           }
           s lux_alt $alt 12g luxembourg; s lux_neu $neu 12g luxembourg
           cmp lux_alt.json lux_neu.json && echo "ERGEBNIS Luxemburg identisch"
-          s by_neu12 $neu 12g bayern; sha256sum by_neu12.json; rm -f by_neu12.json
-          s by_neu10 $neu 10g bayern; sha256sum by_neu10.json; rm -f by_neu10.json
-          s by_alt10 $alt 10g bayern; s by_neu8 $neu 8g bayern
+          for h in 8 6; do s by_neu$h $neu ${h}g bayern; sha256sum by_neu$h.json; rm -f by_neu$h.json; done
+          s by_vor12 $neu1 12g bayern; sha256sum by_vor12.json

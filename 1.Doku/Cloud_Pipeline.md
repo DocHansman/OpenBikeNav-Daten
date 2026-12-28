@@ -1197,3 +1197,19 @@ bestehendes Paket. Ein Paket erscheint erst, wenn alle Dateien hochgeladen sind
 und jede Region Karte, Routing, Adressen, Blitzer und Orte hat. Der Commit in
 `PAKETE.md` haelt den Zeitplan aktiv, denn GitHub schaltet ihn in oeffentlichen
 Repos nach 60 Tagen ohne Aktivitaet ab.
+
+**Laender hinzufuegen** (seit 28.12.2026): `land.yml` traegt ein Land mit
+`add_country.py` auf dem Branch `land/<id>` in `regions.json` ein und baut von
+dort alle Regionen. Erst nach der Veroeffentlichung uebernimmt der Job
+`aufnehmen` die neuen Zeilen nach `main`. `main` und damit der Monatslauf sehen
+also nur Laender, die im vollen Bau schon bestanden haben.
+
+- Kacheln und bbox folgen den Strassen, nicht dem Umriss von Geofabrik.
+  Portugal reicht sonst bis zu den Azoren und fordert leere Meereskacheln an.
+- Start und Ziel der Probefahrt liegen im groessten zusammenhaengenden
+  Strassennetz. Sonst traefe sie in Daenemark zwei Inseln.
+- Das Paket heisst `data-JJJJMMTT-<id>` und sortiert sich hinter ein
+  Monatspaket desselben Tages. Laeuft gerade ein Monatslauf ohne das neue Land,
+  wird danach noch einer gestartet.
+- Die Regionen und die Pipeline in diesem Repo sind seitdem massgeblich, die
+  Kopie im App-Repo wird nicht mehr nachgezogen.

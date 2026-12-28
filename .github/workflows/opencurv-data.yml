@@ -52,6 +52,11 @@ on:
         required: false
         default: ''
         type: string
+      land:
+        description: 'Nur fuer land.yml: Land, das nach dem Bau in main aufgenommen wird'
+        required: false
+        default: ''
+        type: string
       release_tag:
         description: 'Release-Tag (leer = data-JJJJMMTT)'
         required: false
@@ -69,7 +74,7 @@ permissions:
   actions: write  # Artefakte frueherer Laeufe lesen, gescheiterte Laeufe nachstarten
 
 concurrency:
-  group: opencurv-data-${{ github.event.inputs.region || 'all' }}
+  group: opencurv-data-${{ github.event.inputs.land || github.event.inputs.region || 'all' }}
   cancel-in-progress: false
 
 env:
@@ -700,11 +705,45 @@ jobs:
           retention-days: 14
 
   # --------------------------------------------------------------------------
+  # Das neue Land ist gebaut, abgenommen und veroeffentlicht: ab jetzt gehoert
+  # es zum Monatslauf.
+  aufnehmen:
+    name: Land in den Monatslauf aufnehmen
+    needs: [release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && github.event.inputs.land != '' && github.event.inputs.dry_run != 'true' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LAND: ${{ github.event.inputs.land }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: regions.json in main ergaenzen
+        run: |
+          cp tools/pipeline/config/regions.json "$RUNNER_TEMP/neu.json"
+          git fetch -q origin main
+          git checkout -q -f -B main origin/main
+          python3 tools/pipeline/bin/add_country.py merge "$RUNNER_TEMP/neu.json"
+          python3 tools/pipeline/bin/regions.py check
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --quiet || { git commit -qam "Land aufgenommen: $LAND"; git push -q origin main; }
+          git push -q origin --delete "land/$LAND" || true
+
+      # Ein Monatslauf, der vorher begonnen hat, kennt das Land nicht. Sein
+      # Paket waere neuer und haette dort keine Strassen, also gleich noch einer.
+      - name: Ueberholten Monatslauf wiederholen
+        run: |
+          N=$(for s in in_progress queued; do
+                gh run list -R "$GITHUB_REPOSITORY" --workflow opencurv-data.yml --branch main --status "$s" --json databaseId --jq '.[].databaseId'
+              done | wc -l)
+          [ "$N" = 0 ] || gh workflow run opencurv-data.yml -R "$GITHUB_REPOSITORY" --ref main -f region=all -f dry_run=false
+
+  # --------------------------------------------------------------------------
   # Einzelne Regionen scheitern gelegentlich an abgewiesenen Downloads. Ein Lauf
   # kann sich nicht selbst neu starten, das uebernimmt nachstarten.yml.
   nachfassen:
     name: Bei Fehlern nachstarten
-    needs: [vorbereiten, brouter, region, hoehen, routing, release]
+    needs: [vorbereiten, brouter, region, hoehen, routing, release, aufnehmen]
     if: ${{ failure() && github.event.inputs.dry_run != 'true' }}
     runs-on: ubuntu-latest
     env:
@@ -715,8 +754,16 @@ jobs:
         run: gh workflow run nachstarten.yml -R "$GITHUB_REPOSITORY" --ref main -f lauf="$GITHUB_RUN_ID"
 
       - name: Nach dem vierten Versuch melden
-        if: ${{ fromJSON(github.run_attempt) >= 4 && github.event_name == 'schedule' }}
+        if: ${{ fromJSON(github.run_attempt) >= 4 && (github.event_name == 'schedule' || github.event.inputs.land != '') }}
+        env:
+          LAND: ${{ github.event.inputs.land }}
         run: |
+          WAS="Monatlicher Kartenbau"
+          if [ -n "$LAND" ]; then
+            WAS="Aufnahme von $LAND"
+            # Gibt den Weg fuer das naechste Land frei.
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/land/$LAND" || true
+          fi
           gh issue create -R "$GITHUB_REPOSITORY" \
-            --title "Monatlicher Kartenbau gescheitert (${{ needs.vorbereiten.outputs.release_tag }})" \
+            --title "$WAS gescheitert (${{ needs.vorbereiten.outputs.release_tag }})" \
             --body "Auch der vierte Versuch ist gescheitert: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Das bisherige Kartenpaket bleibt gueltig."

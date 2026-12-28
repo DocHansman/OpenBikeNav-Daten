@@ -26,7 +26,7 @@ jobs:
           ls -l *.pbf; free -g
       - name: Vergleich
         run: |
-          alt=$(ls ../alt/tools/curvescore/build/install/*/bin/curvescore); neu=$(ls tools/curvescore/build/install/*/bin/curvescore)
+          alt=$(ls ../alt/tools/curvescore/build/install/*/bin/opencurv-curvescore); neu=$(ls tools/curvescore/build/install/*/bin/opencurv-curvescore)
           s() { # Name Programm Heap Region
             set +e
             JAVA_OPTS="-Xmx$3" /usr/bin/time -f "%es %MkB" "$2" score --in $4.osm.pbf --json "$1.json" --levels 16 > "$1.log" 2>&1

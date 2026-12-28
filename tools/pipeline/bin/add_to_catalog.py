@@ -4,7 +4,7 @@ add_to_catalog.py -- traegt nachgelieferte Dateien in einen fertigen Katalog ein
 
 Fuer Daten, die ohne den stundenlangen vollen Lauf dazukommen (siehe
 .github/workflows/orte.yml in OpenBikeNav-Daten). Der Dateiname beginnt mit
-der Region-ID: <region-id>.pois.sqlite.
+der Region-ID: <region-id>.pois.sqlite, <region-id>.cameras.tsv.
 
 Aufruf:
     add_to_catalog.py <catalog.json> <datei> [<datei> ...]

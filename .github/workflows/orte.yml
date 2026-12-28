@@ -1,7 +1,7 @@
-name: Tankstellen und Pausenorte
+name: Tankstellen, Pausenorte und Blitzer
 
-# Baut nur die kleinen Dateien <region>.pois.sqlite fuer alle Regionen und legt
-# sie in das neueste Kartenpaket. Karten und Routing bleiben unveraendert, der
+# Baut nur die kleinen Dateien <region>.pois.sqlite und <region>.cameras.tsv fuer
+# alle Regionen und legt sie in das neueste Kartenpaket. Karten und Routing bleiben unveraendert, der
 # stundenlange volle Lauf ist dafuer nicht noetig.
 #
 # Ein Pull Request, der die beteiligten Skripte aendert, baut alles, aber
@@ -15,12 +15,20 @@ on:
         required: true
         default: false
         type: boolean
+      dateien:
+        description: 'Was ins Kartenpaket kommt'
+        required: true
+        default: alle
+        type: choice
+        options: [alle, blitzer, orte]
   pull_request:
     paths:
       - .github/workflows/orte.yml
       - tools/pipeline/bin/build_pois.py
       - tools/pipeline/bin/add_to_catalog.py
       - tools/pipeline/bin/test_build_pois.py
+      - tools/pipeline/bin/build_cameras.py
+      - tools/pipeline/bin/test_build_cameras.py
 
 permissions:
   contents: read
@@ -36,8 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
           python3 -m pip install --quiet osmium
           python3 tools/pipeline/bin/test_build_pois.py
+          python3 tools/pipeline/bin/test_build_cameras.py
       - id: m
         run: echo "matrix=$(python3 tools/pipeline/bin/regions.py matrix --only all)" >> "$GITHUB_OUTPUT"
 
@@ -52,7 +62,9 @@ jobs:
       matrix: ${{ fromJSON(needs.vorbereiten.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 -m pip install --quiet osmium
+      - run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+          python3 -m pip install --quiet osmium
       - name: Rohdaten holen
         run: |
           curl -sSL -f --retry 8 --retry-delay 30 --retry-all-errors -o src.osm.pbf \
@@ -62,6 +74,10 @@ jobs:
           mkdir -p out
           python3 tools/pipeline/bin/build_pois.py src.osm.pbf \
             "out/${{ matrix.id }}.pois.sqlite" "${{ matrix.id }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Blitzer extrahieren
+        run: |
+          python3 tools/pipeline/bin/build_cameras.py src.osm.pbf \
+            "out/${{ matrix.id }}.cameras.tsv" "${{ matrix.id }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: orte-${{ matrix.id }}
@@ -85,13 +101,20 @@ jobs:
       - name: Katalog ergaenzen
         env:
           GH_TOKEN: ${{ github.token }}
+          DATEIEN: ${{ inputs.dateien || 'alle' }}
         run: |
+          case "$DATEIEN" in
+            blitzer) rm neu/*.pois.sqlite ;;
+            orte) rm neu/*.cameras.tsv ;;
+          esac
           TAG=$(gh release list --limit 50 --json tagName --jq '[.[].tagName | select(startswith("data-"))] | sort | last')
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           gh release download "$TAG" -p catalog.json -p SHA256SUMS
-          python3 tools/pipeline/bin/add_to_catalog.py catalog.json neu/*.pois.sqlite
-          sed -i '/\.pois\.sqlite$/d' SHA256SUMS
-          (cd neu && sha256sum *.pois.sqlite) >> SHA256SUMS
+          python3 tools/pipeline/bin/add_to_catalog.py catalog.json neu/*
+          for f in neu/*; do
+            awk -v name="$(basename "$f")" '$2 != name && $2 != "*" name' SHA256SUMS > summen && mv summen SHA256SUMS
+          done
+          (cd neu && sha256sum *) >> SHA256SUMS
           ls -l neu
       - uses: actions/upload-artifact@v4
         with:
@@ -106,5 +129,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$TAG" --clobber neu/*.pois.sqlite
+          gh release upload "$TAG" --clobber neu/*
           gh release upload "$TAG" --clobber catalog.json SHA256SUMS

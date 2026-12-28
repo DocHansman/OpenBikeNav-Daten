@@ -104,9 +104,15 @@ private fun cmdScore(opts: Map<String, String>, cfg: ScoreConfig) {
     val input = File(opts["in"] ?: err("--in fehlt"))
     val (_, _, scores) = loadAndScore(input, cfg)
     val gson = GsonBuilder().setPrettyPrinting().serializeNulls().create()
-    val json = gson.toJson(scores.sortedByDescending { it.raw01 })
+    val sorted = scores.sortedByDescending { it.raw01 }
     val out = opts["json"]
-    if (out == null) println(json) else File(out).also { it.parentFile?.mkdirs() }.writeText(json)
+    // Straight to disk: as one String, the JSON of a region the size of Bavaria
+    // needs several GB on top of the road network and overran a 12 GB heap.
+    if (out == null) {
+        println(gson.toJson(sorted))
+    } else {
+        File(out).also { it.parentFile?.mkdirs() }.bufferedWriter().use { gson.toJson(sorted, it) }
+    }
     val hist = IntArray(cfg.levels)
     var totalLen = 0.0
     for (s in scores) { hist[s.level]++; totalLen += s.lengthM }

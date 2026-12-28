@@ -76,7 +76,8 @@ COUNTRIES = {
 # Teilgebiete, die Geofabrik mitliefert, die aber niemand auf einer Tour durch
 # das Land braucht: Uebersee, Exklaven, und Nordirland steckt schon in Irland.
 SKIP = {"guadeloupe", "guyane", "martinique", "mayotte", "reunion",
-        "ceuta", "melilla", "svalbard-janmayen", "svalbard", "northern-ireland"}
+        "ceuta", "melilla", "svalbard-janmayen", "bermuda", "falklands",
+        "northern-ireland"}
 
 # Der Kurven-Scorer haelt eine Region im Speicher. Die groessten bisher
 # gebauten Auszuege (Bayern 862 MB, NRW 921 MB) brauchen rund 10 von 16 GB.

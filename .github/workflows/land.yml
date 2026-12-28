@@ -89,7 +89,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tools/pipeline/bin/test_add_country.py
       - run: python3 tools/pipeline/bin/regions.py check
-      - run: python3 probe.py
 
   land:
     if: ${{ github.event_name == 'workflow_dispatch' }}

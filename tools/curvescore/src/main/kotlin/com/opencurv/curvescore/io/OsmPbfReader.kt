@@ -25,16 +25,16 @@ import java.io.File
  * See 1.Doku/Kurven_Score.md, section 9, and 1.Doku/Cloud_Pipeline.md for the
  * measurement this rewrite is a response to.
  *
- * Pass 1 (ways only): every way is read and kept exactly as before - nothing
- * about way storage changes. In the same pass, the node ids referenced by
- * ways the scorer actually resolves node coordinates for are collected into a
- * [LongHashSet]: that is every `highway=*` way (`Corridor.roadWays`) and
- * every way [Environment] reads for the scenery/settlement lookup
- * (`landuse`/`natural`/`leisure`, `boundary=national_park|protected_area`,
+ * Pass 1 (ways only): the ways the scorer looks at are kept, and the node ids
+ * they reference are collected into a [LongHashSet]. Those are every
+ * `highway=*` way (`Corridor.roadWays`) and every way [Environment] reads for
+ * the scenery/settlement lookup (`landuse`/`natural`/`leisure`,
+ * `boundary=national_park|protected_area`,
  * `waterway=river|stream|canal|riverbank` - see `Environment.kt`). Ways of
- * any other kind (buildings, barriers, POIs-as-ways, ...) are kept in the
- * `ways` list unchanged, but their nodes are not needed by anything
- * downstream and are not stored. Measured on Bremen: this drops the node
+ * any other kind (buildings, barriers, POIs-as-ways, ...) and their nodes are
+ * used by nothing downstream and are dropped as they are read: in Bavaria
+ * most of the 12 million ways are buildings, and keeping them with their tags
+ * pushed a 12 GB heap over the edge. Measured on Bremen: this drops the node
  * count that needs storing from 1,663,302 (all nodes in the file) to 527,461
  * (31.7%) - buildings dominate the difference in a well-mapped city extract.
  *
@@ -59,10 +59,10 @@ object OsmPbfReader {
         forEachEntity(file) { c ->
             if (c.type == EntityType.Way) {
                 val w = c.entity as O4Way
-                val refs = LongArray(w.numberOfNodes) { i -> w.getNodeId(i) }
                 val tags = tagsOf(w.numberOfTags) { i -> w.getTag(i).key to w.getTag(i).value }
-                ways.add(OsmWay(w.id, refs, tags))
-                if (needsNodeCoords(tags)) {
+                if (isUsedByScorer(tags)) {
+                    val refs = LongArray(w.numberOfNodes) { i -> w.getNodeId(i) }
+                    ways.add(OsmWay(w.id, refs, tags))
                     for (id in refs) refIds.add(id)
                 }
             }
@@ -99,12 +99,11 @@ object OsmPbfReader {
     }
 
     /**
-     * Whether a way's node coordinates are ever resolved via `OsmData.nodes`
-     * downstream. Mirrors exactly `Corridor.roadWays` (any `highway=*`) and
+     * Whether anything downstream looks at a way at all. Mirrors exactly `Corridor.roadWays` (any `highway=*`) and
      * `Environment`'s polygon/waterline filter (`Environment.kt:135-138`) -
      * keep these three in sync if either of those changes.
      */
-    private fun needsNodeCoords(tags: Map<String, String>): Boolean {
+    private fun isUsedByScorer(tags: Map<String, String>): Boolean {
         if (tags.containsKey("highway")) return true
         if (tags.containsKey("landuse") || tags.containsKey("natural") || tags.containsKey("leisure")) return true
         val boundary = tags["boundary"]

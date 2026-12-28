@@ -1,9 +1,13 @@
 package com.opencurv.curvescore
 
 import com.opencurv.curvescore.geom.LocalPlane
+import com.opencurv.curvescore.io.OsmPbfWriter
 import com.opencurv.curvescore.io.OsmReader
 import com.opencurv.curvescore.io.OsmXmlTagWriter
 import com.opencurv.curvescore.io.WayTagValues
+import com.opencurv.curvescore.model.OsmData
+import com.opencurv.curvescore.model.OsmNode
+import com.opencurv.curvescore.model.OsmWay
 import com.opencurv.curvescore.score.CurveScorer
 import com.opencurv.curvescore.score.Environment
 import com.opencurv.curvescore.score.ScoreConfig
@@ -125,5 +129,30 @@ class TagWriteBackTest {
             CurveScorer(d, ScoreConfig(), Environment.build(d, plane), plane)
                 .scoreAll(parallel = false).associate { it.wayId to it.level }
         assertEquals("same scores from both formats", scores(fromXml), scores(fromPbf))
+    }
+
+    @Test
+    fun `the pbf reader keeps only the ways the scorer looks at`() {
+        val nodes = (1L..12L).associateWith { OsmNode(it, 50.0 + it * 1e-3, 7.0, null, emptyMap()) }
+        fun way(id: Long, vararg tags: Pair<String, String>) =
+            OsmWay(id, longArrayOf(id * 2 - 1, id * 2), mapOf(*tags))
+        val pbf = File.createTempFile("ways", ".osm.pbf").apply { deleteOnExit() }
+        OsmPbfWriter.write(
+            OsmData(
+                nodes,
+                listOf(
+                    way(1, "highway" to "tertiary"),
+                    way(2, "building" to "yes"),
+                    way(3, "landuse" to "forest"),
+                    way(4, "waterway" to "river"),
+                    way(5, "barrier" to "fence"),
+                    way(6, "boundary" to "national_park"),
+                ),
+            ),
+            pbf,
+        )
+        val read = OsmReader.read(pbf)
+        assertEquals(listOf(1L, 3L, 4L, 6L), read.ways.map { it.id })
+        assertEquals(setOf(1L, 2L, 5L, 6L, 7L, 8L, 11L, 12L), read.nodes.values.map { it.id }.toSet())
     }
 }

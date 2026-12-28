@@ -33,8 +33,8 @@ import java.io.File
  * `waterway=river|stream|canal|riverbank` - see `Environment.kt`). Ways of
  * any other kind (buildings, barriers, POIs-as-ways, ...) and their nodes are
  * used by nothing downstream and are dropped as they are read: in Bavaria
- * most of the 12 million ways are buildings, and keeping them with their tags
- * pushed a 12 GB heap over the edge. Measured on Bremen: this drops the node
+ * that is 7.2 of 12 million ways, and keeping them with their tags pushed a
+ * 12 GB heap over the edge. Measured on Bremen: this drops the node
  * count that needs storing from 1,663,302 (all nodes in the file) to 527,461
  * (31.7%) - buildings dominate the difference in a well-mapped city extract.
  *

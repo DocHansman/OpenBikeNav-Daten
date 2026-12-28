@@ -83,7 +83,8 @@
     { "id": "nl-zh", "name": "Zuid-Holland",  "country": "Netherlands", "source": "europe/netherlands/zuid-holland", "bbox": [3.809, 51.625, 5.062, 52.359], "check": [4.4777, 51.9244, 4.497, 52.1601] },
     { "id": "nl-ze", "name": "Zeeland",       "country": "Netherlands", "source": "europe/netherlands/zeeland",      "bbox": [3.329, 51.171, 4.308, 51.789], "check": [3.611, 51.4988, 3.888, 51.504] },
     { "id": "nl-nb", "name": "Noord-Brabant", "country": "Netherlands", "source": "europe/netherlands/noord-brabant", "bbox": [4.162, 51.192, 6.07, 51.861], "check": [4.776, 51.589, 5.4697, 51.4416] },
-    { "id": "nl-li", "name": "Limburg",       "country": "Netherlands", "source": "europe/netherlands/limburg",      "bbox": [5.537, 50.722, 6.257, 51.809], "check": [5.691, 50.8514, 5.987, 51.1942] }
+    { "id": "nl-li", "name": "Limburg",       "country": "Netherlands", "source": "europe/netherlands/limburg",      "bbox": [5.537, 50.722, 6.257, 51.809], "check": [5.691, 50.8514, 5.987, 51.1942] },
+    {"id": "lu", "name": "Luxemburg", "country": "Luxembourg", "land": "luxembourg", "source": "europe/luxembourg/luxembourg", "pbfMB": 48, "bbox": [5.7372, 49.4455, 6.5316, 50.1844], "tiles": ["E5_N45", "E5_N50"], "check": [6.36763, 49.54383, 6.20681, 49.93393]}
   ],
 
   "crossChecks": [

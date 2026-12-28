@@ -82,16 +82,35 @@ def grid(bbox):
             for lat in range(math.floor(minlat / 5) * 5, math.floor(maxlat / 5) * 5 + 1, 5)]
 
 
-def bef_tiles(bbox):
+def tile_name(lon, lat):
+    return "%s%d_%s%d" % ("W" if lon < 0 else "E", abs(lon),
+                          "S" if lat < 0 else "N", abs(lat))
+
+
+def tile_corner(name):
+    ew, ns = name.split("_")
+    return (int(ew[1:]) * (-1 if ew[0] == "W" else 1),
+            int(ns[1:]) * (-1 if ns[0] == "S" else 1))
+
+
+def cells(region):
+    """Die Felder einer Region: 'tiles' aus regions.json, sonst aus der bbox."""
+    if region.get("tiles"):
+        return [tile_corner(t) for t in region["tiles"]]
+    if region.get("bbox"):
+        return grid(region["bbox"])
+    raise SystemExit("FEHLER: %s hat keine bbox in regions.json; ohne bbox sind "
+                     "die Hoehen- und Routing-Kacheln nicht bestimmbar." % region["id"])
+
+
+def bef_tiles(region):
     return sorted("srtm_%02d_%02d" % ((lon + 180) // 5 + 1, (60 - lat) // 5)
-                  for lon, lat in grid(bbox))
+                  for lon, lat in cells(region))
 
 
-def rd5_tiles(bbox):
+def rd5_tiles(region):
     """Dateinamen, unter denen BRouter die Kacheln sucht (E5_N50.rd5)."""
-    return sorted("%s%d_%s%d.rd5" % ("W" if lon < 0 else "E", abs(lon),
-                                     "S" if lat < 0 else "N", abs(lat))
-                  for lon, lat in grid(bbox))
+    return sorted(tile_name(lon, lat) + ".rd5" for lon, lat in cells(region))
 
 
 def cmd_check(cfg):
@@ -172,11 +191,7 @@ def main(argv):
         only = argv[argv.index("--only") + 1] if "--only" in argv else "all"
         need = {}
         for r in select(cfg, only):
-            if not r.get("bbox"):
-                raise SystemExit("FEHLER: %s hat keine bbox in regions.json; "
-                                 "ohne bbox sind die Hoehen- und Routing-"
-                                 "Kacheln nicht bestimmbar." % r["id"])
-            for t in bef_tiles(r["bbox"]):
+            for t in bef_tiles(r):
                 need[t] = min(need.get(t, 99), int(r.get("demArcsec", 1)))
         print(json.dumps({"include": [{"tile": t, "arcsec": a}
                                       for t, a in sorted(need.items())]},
@@ -192,11 +207,7 @@ def main(argv):
         if cmd == "json":
             print(json.dumps(r, indent=2, ensure_ascii=False))
         elif cmd in ("dem-tiles", "rd5-tiles"):
-            bb = r.get("bbox")
-            if not bb:
-                raise SystemExit("FEHLER: %s hat keine bbox in regions.json; "
-                                 "ohne bbox sind die Kacheln nicht bestimmbar." % r["id"])
-            for t in (bef_tiles if cmd == "dem-tiles" else rd5_tiles)(bb):
+            for t in (bef_tiles if cmd == "dem-tiles" else rd5_tiles)(r):
                 print(t)
         else:
             v = r.get(argv[3], "")

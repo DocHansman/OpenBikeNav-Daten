@@ -210,10 +210,7 @@ def main(argv):
             if os.path.isfile(p) and not name.endswith(".part"):
                 files.append(describe(p, base_url, max_bytes, allow_split))
         if routing:
-            if not meta.get("bbox"):
-                raise SystemExit("FEHLER: %s hat keine bbox, ihre Routing-"
-                                 "Kacheln sind nicht bestimmbar." % rid)
-            mine = [t for t in regions_mod.rd5_tiles(meta["bbox"]) if t in routing]
+            mine = [t for t in regions_mod.rd5_tiles(meta) if t in routing]
             if not mine:
                 raise SystemExit("FEHLER: keine Routing-Kachel deckt %s ab." % rid)
             claimed.update(mine)

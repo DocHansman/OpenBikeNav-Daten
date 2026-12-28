@@ -67,7 +67,7 @@ jobs:
           python3 -m pip install --quiet osmium
       - name: Rohdaten holen
         run: |
-          curl -sSL -f --retry 25 --retry-delay 30 --retry-all-errors -o src.osm.pbf \
+          curl -sSL -f --retry 8 --retry-delay 30 --retry-all-errors -o src.osm.pbf \
             "https://download.geofabrik.de/${{ matrix.source }}-latest.osm.pbf"
       - name: Orte extrahieren
         run: |
@@ -131,3 +131,17 @@ jobs:
         run: |
           gh release upload "$TAG" --clobber neu/*
           gh release upload "$TAG" --clobber catalog.json SHA256SUMS
+
+  # Weist Geofabrik einen Runner ab, hilft dort kein weiterer Versuch, wohl aber
+  # ein neuer Runner. Neu starten kann nur nachstarten.yml, siehe opencurv-data.yml.
+  nachfassen:
+    name: Bei Fehlern nachstarten
+    needs: [vorbereiten, orte, eintragen]
+    if: ${{ failure() && fromJSON(github.run_attempt) < 4 }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run nachstarten.yml -R "$GITHUB_REPOSITORY" --ref main -f lauf="$GITHUB_RUN_ID"

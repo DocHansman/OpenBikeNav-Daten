@@ -38,7 +38,8 @@ most mappers enter the direction of travel. So, in this order:
 
   1. a relation's `from` and `to` nodes: travel runs from -> to;
   2. the tag, if the road next to the camera confirms it: the camera stands
-     on the right-hand side of the direction it watches, or beside a one-way
+     on the right-hand side of the direction it watches (left in Britain
+     and Ireland), or beside a one-way
      carriageway;
   3. a one-way carriageway clearly nearer than the opposite one.
 
@@ -78,8 +79,12 @@ _ROADS = ",".join(
     [c + s for c in ("motorway", "trunk", "primary", "secondary", "tertiary") for s in ("", "_link")]
     + ["unclassified", "residential", "living_street"])
 
-# Regions whose mappers enter the direction of travel instead of the way the camera faces.
-_TAG_IS_TRAVEL = ("nl-",)
+# Country codes, the part of a region id before the first "-".
+# Mappers there enter the direction of travel instead of the way the camera faces.
+_TAG_IS_TRAVEL = {"nl"}
+
+# There the camera stands on the left-hand side of the direction it watches.
+_DRIVES_ON_LEFT = {"gb", "ie"}
 
 _METERS_PER_DEG = 111320.0
 _CELL_DEG = 0.002
@@ -170,7 +175,7 @@ def from_relations(ends):
             if _RELATION_MIN_M < distance(start, stop) <= _RELATION_MAX_M]
 
 
-def from_road(roads):
+def from_road(roads, on_left=False):
     """(direction of travel the camera's place suggests, whether that is enough without a tag)."""
     if not roads or roads[0].roundabout:
         return None, False
@@ -182,10 +187,10 @@ def from_road(roads):
         return road.bearing, not others or min(others) - road.meters >= _ONEWAY_MARGIN_M
     if not _SIDE_MIN_M <= road.meters <= _SIDE_MAX_M:
         return None, False
-    return (road.bearing if road.camera_on_right else (road.bearing + 180) % 360), False
+    return (road.bearing if road.camera_on_right != on_left else (road.bearing + 180) % 360), False
 
 
-def travel_direction(tag, ends, roads, tag_is_travel):
+def travel_direction(tag, ends, roads, tag_is_travel, on_left=False):
     """
     The one direction of travel a camera watches, or None for both or unknown.
 
@@ -197,7 +202,7 @@ def travel_direction(tag, ends, roads, tag_is_travel):
             return None
         return directions[0]
 
-    suggested, certain = from_road(roads)
+    suggested, certain = from_road(roads, on_left)
     if suggested is None:
         return None
     if tag:
@@ -329,6 +334,7 @@ def main(argv):
         print(__doc__)
         return 1
     src, dst, region = argv[1:4]
+    country = region.split("-", 1)[0]
 
     relations = RelationCollector()
     relations.apply_file(src)
@@ -344,7 +350,7 @@ def main(argv):
         rows.append((
             point[0], point[1],
             travel_direction(tags.get("direction"), [tuple(e) for e in ends], roads[nid],
-                             region.startswith(_TAG_IS_TRAVEL)),
+                             country in _TAG_IS_TRAVEL, country in _DRIVES_ON_LEFT),
             parse_maxspeed(tags.get("maxspeed")),
             clean_name(tags.get("name")),
         ))

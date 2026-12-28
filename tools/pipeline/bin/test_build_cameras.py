@@ -71,6 +71,11 @@ class BuildCameras(unittest.TestCase):
         self.assertEqual("", self.direction(rows, 50.001))
         self.assertEqual("0", self.direction(rows, 50.002))
 
+    def test_left_hand_traffic(self):
+        rows = self.build("gb-england")
+        self.assertEqual("", self.direction(rows, 50.001))
+        self.assertEqual("180", self.direction(rows, 50.002))
+
     def test_side_of_the_road_alone_is_not_enough(self):
         self.assertEqual(["", "70", ""], self.build("de-nw")["50.0030000", "7.0001000"])
 

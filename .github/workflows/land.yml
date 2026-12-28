@@ -1,0 +1,156 @@
+name: Land hinzufuegen
+
+# Nimmt ein Land in die Kartendaten auf, ohne dass jemand Code aendern muss.
+#
+# Hinzufuegen: Das Land kommt zuerst auf einen eigenen Branch land/<id>. Von dort
+# laeuft der volle Bau samt Abnahme und Veroeffentlichung. Erst wenn alles gut
+# ging, traegt opencurv-data.yml das Land in main ein, und erst dann gehoert es
+# zum Monatslauf. Ein Land, das sich nicht bauen laesst, kann ihn nicht stoeren.
+#
+# Entfernen: gilt ab dem naechsten Bau.
+
+run-name: "${{ inputs.land || 'Test' }}: ${{ inputs.aktion || 'Land hinzufuegen' }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      land:
+        description: 'Land'
+        required: true
+        type: choice
+        options:
+          # Laenderliste (wie COUNTRIES in add_country.py)
+          - Albanien
+          - Andorra
+          - Belgien
+          - Bosnien und Herzegowina
+          - Bulgarien
+          - Dänemark
+          - Estland
+          - Finnland
+          - Frankreich
+          - Griechenland
+          - Großbritannien
+          - Irland und Nordirland
+          - Italien
+          - Kroatien
+          - Lettland
+          - Liechtenstein
+          - Litauen
+          - Luxemburg
+          - Montenegro
+          - Nordmazedonien
+          - Norwegen
+          - Österreich
+          - Polen
+          - Portugal
+          - Rumänien
+          - Schweden
+          - Schweiz
+          - Serbien
+          - Slowakei
+          - Slowenien
+          - Spanien
+          - Tschechien
+          - Ungarn
+          # Laenderliste Ende
+      aktion:
+        description: 'Was soll passieren?'
+        required: true
+        default: 'nur anzeigen'
+        type: choice
+        options:
+          - nur anzeigen
+          - hinzufuegen
+          - entfernen
+  push:
+    branches: ['claude/**']
+    paths:
+      - .github/workflows/land.yml
+      - tools/pipeline/bin/add_country.py
+      - tools/pipeline/bin/test_add_country.py
+      - tools/pipeline/bin/regions.py
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: land
+
+env:
+  LAND: ${{ inputs.land }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/pipeline/bin/test_add_country.py
+      - run: python3 tools/pipeline/bin/regions.py check
+
+  land:
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Regionen anzeigen
+        if: ${{ inputs.aktion == 'nur anzeigen' }}
+        run: |
+          set -o pipefail
+          python3 tools/pipeline/bin/add_country.py plan "$LAND" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Git einrichten
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Land entfernen
+        if: ${{ inputs.aktion == 'entfernen' }}
+        run: |
+          set -o pipefail
+          python3 tools/pipeline/bin/add_country.py remove "$LAND" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 tools/pipeline/bin/regions.py check
+          git commit -qam "Land entfernt: $LAND"
+          git push -q origin main
+          echo "Gilt ab dem naechsten Bau. Bis dahin bleibt $LAND im aktuellen Paket." >> "$GITHUB_STEP_SUMMARY"
+
+      # Zwei Laender gleichzeitig wuerden sich ueberschreiben: Jedes Paket
+      # enthielte nur eines davon.
+      - name: Laeuft schon ein anderes Land?
+        if: ${{ inputs.aktion == 'hinzufuegen' }}
+        run: |
+          ID=$(python3 tools/pipeline/bin/add_country.py id "$LAND")
+          echo "ID=$ID" >> "$GITHUB_ENV"
+          OTHER=$(git ls-remote --heads origin 'land/*' | sed 's|.*refs/heads/||' | grep -vx "land/$ID" || true)
+          if [ -n "$OTHER" ]; then
+            echo "::error::Es wird noch ein anderes Land gebaut ($OTHER). Bitte warten, bis es fertig ist. Wurde der Bau abgebrochen, loesche den Branch $OTHER."
+            exit 1
+          fi
+
+      - name: Land untersuchen und eintragen
+        if: ${{ inputs.aktion == 'hinzufuegen' }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          python3 -m pip install --quiet --disable-pip-version-check osmium
+          set -o pipefail
+          python3 tools/pipeline/bin/add_country.py add "$LAND" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 tools/pipeline/bin/regions.py check
+          git diff
+
+      - name: Bau starten
+        if: ${{ inputs.aktion == 'hinzufuegen' }}
+        run: |
+          git checkout -q -b "land/$ID"
+          git commit -qam "Land hinzugefuegt: $LAND"
+          git push -q -f origin "land/$ID"
+          gh workflow run opencurv-data.yml --ref "land/$ID" \
+            -f region=all -f dry_run=false -f land="$ID" \
+            -f release_tag="$(python3 tools/pipeline/bin/regions.py release tagPrefix)$(date -u +%Y%m%d)-$ID"
+          echo "Der Bau laeuft jetzt unter Actions -> OpenCurv Daten-Pipeline." >> "$GITHUB_STEP_SUMMARY"

@@ -642,7 +642,13 @@ liegt eindeutig beim PBF-Dekodieren, nicht bei der Bewertung.
 
 ### Speicher — der eigentliche Engpass
 
-Der aktuelle Reader hält alles in einer `HashMap<Long, OsmNode>`. Das ist für Stadtauszüge und die
+**Stand 28.12.2026, gemessen auf einem GitHub-Runner mit echten Daten:** Bayern (41,5 Mio. Knoten,
+12,0 Mio. Ways) wird mit 8 GB Heap in 3–4 Minuten bewertet, mit 6 GB nicht mehr. Der Umbau unten ist
+umgesetzt; zusätzlich verwirft der Reader Ways, die kein Teil der Bewertung ansieht (Gebäude, Zäune
+usw., 7,2 Mio. in Bayern), und `score` schreibt das JSON direkt in die Datei. Vorher brach Bayern mit
+12 GB einmal mit `OutOfMemoryError` ab. Die Ergebnisse sind unverändert (bytegleich).
+
+Der ursprüngliche Reader hielt alles in einer `HashMap<Long, OsmNode>`. Das ist für Stadtauszüge und die
 Testarena richtig, für Bayern **nicht**: 65 Mio. Knoten als Objekte kosten grob 5–7 GB Heap, und ein
 GitHub-Actions-Runner hat 16 GB.
 
